@@ -4,7 +4,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
-RUN mkdir -p /data /shared/xray && chown -R 10001:10001 /data /shared
+RUN mkdir -p /data /shared/xray /shared/sing-box && chown -R 10001:10001 /data /shared
 EXPOSE 3000
 USER 10001:10001
 CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","3000"]
