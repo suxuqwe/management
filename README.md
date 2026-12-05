@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/suxuqwe/management/main/inst
 
 - VLESS + TCP + REALITY
 - VMess + WebSocket（当前明文 WS）
-- Shadowsocks（TCP/UDP，aes-128-gcm）
+- Shadowsocks（TCP/UDP），支持六种加密方式：`chacha20-poly1305`、`aes-128-gcm`、`aes-256-gcm`、`2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm`、`2022-blake3-chacha20-poly1305`。创建用户时可单独选择加密方式，SS 2022 自动生成对应长度的预共享密钥。
 
 每个用户创建时，三种协议分别获得独立端口。订阅自动生成三种协议客户端链接；删除用户或到期后，对应端口和客户端配置会从 Xray 配置中移除。
 
@@ -43,7 +43,7 @@ REALITY_DEST=www.microsoft.com:443
 
 ## 当前尚未完成
 
-- sing-box 核心及 sing-box 管理适配
+- sing-box 核心及 Hysteria2、TUIC、AnyTLS、NaiveProxy、ShadowTLS 等协议管理适配
 - Trojan TLS、证书自动申请/续签
 - 流量统计及在线人数的后台展示（尚未接入 Xray Stats API）
 - 二维码、完整 Reality 可视化向导
