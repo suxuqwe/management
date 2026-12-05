@@ -32,7 +32,7 @@ def build_config(users):
     vless=[]; vmess=[]; ss=[]
     for u in users:
         if not u["enabled"] or datetime.fromisoformat(u["expires_at"])<=datetime.now(timezone.utc): continue
-        vless.append({"id":u["uuid"],"email":u["email"],"flow":""})
+        vless.append({"id":u["uuid"],"email":u["email"]})
         vmess.append({"id":u["uuid"],"alterId":0,"email":u["email"]})
         ss.append({"email":u["email"],"method":METHOD,"password":u["ss_password"]})
     config={
