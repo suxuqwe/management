@@ -173,6 +173,7 @@ textarea{width:98%;min-height:100px}.muted{color:#667085}.qr{width:130px;height:
 <h4>选择协议（可多选）</h4><div>__PROTOCOLS__</div>
 <p>端口分配：<select id="mode" onchange="renderPorts()"><option value="random">随机分配</option><option value="custom">自定义端口</option></select></p>
 <div id="ports"></div>
+<p>用户初始流量额度（GB）：<input id="traffic_limit_gb" type="number" min="0" value="500"></p>
 <p>Shadowsocks 加密：<select id="ss_method"><option>chacha20-poly1305</option><option selected>aes-128-gcm</option><option>aes-256-gcm</option><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option><option>2022-blake3-chacha20-poly1305</option></select></p>
 <button onclick="add()">创建用户</button><p id="msg"></p>
 </section>
@@ -186,18 +187,25 @@ textarea{width:98%;min-height:100px}.muted{color:#667085}.qr{width:130px;height:
 <p><button onclick="saveTLS()">保存 TLS 配置</button> <span id="t_msg" class="muted"></span></p>
 <small>证书路径必须是容器内可读取的路径；当前 Compose 已只读挂载 /etc/letsencrypt。</small>
 </section>
+<section><h3>续费码管理</h3>
+<p>生成数量 <input id="rc_count" type="number" min="1" max="500" value="1"> 有效天数 <input id="rc_days" type="number" min="1" max="3650" value="30"> 增加流量（GB） <input id="rc_traffic" type="number" min="0" value="500"></p>
+<button onclick="createCodes()">生成续费码</button><button onclick="loadCodes()">刷新续费码</button><div id="codes"></div>
+</section>
 <section><h3>用户列表</h3><button onclick="load()">刷新</button><div id="list"></div></section>
 <script>
 const protocols=__PROTOCOL_KEYS__;
 async function api(p,o={}){let r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...(o.headers||{})}});let j=await r.json();if(!r.ok)throw Error(j.detail||'请求失败');return j}
 function selected(){return [...document.querySelectorAll('.proto-check:checked')].map(x=>x.value)}
 function renderPorts(){let s=selected();document.getElementById('ports').innerHTML=document.getElementById('mode').value==='custom'?s.map(p=>'<label class="port">'+p+' <input type="number" min="1" max="65535" id="port_'+p+'" placeholder="端口"></label>').join(''):'随机分配所选协议的独立端口'}
-async function add(){try{let d=new Date(document.getElementById('date').value),n=document.getElementById('name').value,ps=selected(),mode=document.getElementById('mode').value;if(!n||isNaN(d))throw Error('请填写用户名和到期时间');if(!ps.length)throw Error('至少选择一个协议');let body={name:n,portal_password:document.getElementById('portal_password').value,expires_at:d.toISOString(),protocols:ps,port_mode:mode,ss_method:document.getElementById('ss_method').value};if(mode==='custom'){body.ports={};for(let p of ps)body.ports[p]=Number(document.getElementById('port_'+p).value)}let x=await api('/api/users',{method:'POST',body:JSON.stringify(body)});document.getElementById('msg').innerHTML='创建成功，端口：'+JSON.stringify(x.ports)+'<br>订阅：<a target="_blank" href="'+x.subscription+'">'+x.subscription+'</a><br>'+x.links.join('<br>');load()}catch(e){document.getElementById('msg').textContent=e.message}}
+async function add(){try{let d=new Date(document.getElementById('date').value),n=document.getElementById('name').value,ps=selected(),mode=document.getElementById('mode').value;if(!n||isNaN(d))throw Error('请填写用户名和到期时间');if(!ps.length)throw Error('至少选择一个协议');let body={name:n,portal_password:document.getElementById('portal_password').value,expires_at:d.toISOString(),protocols:ps,port_mode:mode,ss_method:document.getElementById('ss_method').value,traffic_limit_gb:Number(document.getElementById('traffic_limit_gb').value)};if(mode==='custom'){body.ports={};for(let p of ps)body.ports[p]=Number(document.getElementById('port_'+p).value)}let x=await api('/api/users',{method:'POST',body:JSON.stringify(body)});document.getElementById('msg').innerHTML='创建成功，端口：'+JSON.stringify(x.ports)+'<br>订阅：<a target="_blank" href="'+x.subscription+'">'+x.subscription+'</a><br>'+x.links.join('<br>');load()}catch(e){document.getElementById('msg').textContent=e.message}}
 async function load(){let a=await api('/api/users');document.getElementById('list').innerHTML='<table><tr><th>ID</th><th>用户</th><th>协议</th><th>端口</th><th>到期</th><th>订阅</th><th>操作</th></tr>'+a.map(x=>'<tr><td>'+x.id+'</td><td>'+x.name+'</td><td>'+x.protocols.join(', ')+'</td><td>'+JSON.stringify(x.ports)+'</td><td>'+x.expires_at+'</td><td><a target="_blank" href="'+x.subscription+'">订阅</a><br>'+x.protocols.map(p=>'<a target="_blank" href="/api/users/'+x.id+'/qr/'+p+'">'+p+' QR</a>').join(' ')+'</td><td><button onclick="del('+x.id+')">删除</button></td></tr>').join('')+'</table>'}
 async function del(id){if(confirm('确定删除用户并立即从两个核心移除？')){await api('/api/users/'+id,{method:'DELETE'});load()}}
+async function createCodes(){try{let x=await api('/api/renewal-codes',{method:'POST',body:JSON.stringify({count:Number(rc_count.value),days:Number(rc_days.value),traffic_gb:Number(rc_traffic.value)})});alert('已生成 '+x.created+' 个续费码：\\n'+x.codes.map(c=>c.code).join('\\n'));loadCodes()}catch(e){alert(e.message)}}
+async function loadCodes(){try{let a=await api('/api/renewal-codes');codes.innerHTML='<table><tr><th>续费码</th><th>天数</th><th>流量GB</th><th>状态</th><th>操作</th></tr>'+a.map(x=>'<tr><td>'+x.code+'</td><td>'+x.days+'</td><td>'+x.traffic_gb+'</td><td>'+(x.revoked?'已撤销':x.used_at?'已使用':'未使用')+'</td><td>'+(x.revoked||x.used_at?'—':'<button onclick="revokeCode('+x.id+')">撤销</button>')+'</td></tr>').join('')+'</table>'}catch(e){codes.textContent=e.message}}
+async function revokeCode(id){if(confirm('确定撤销这个未使用的续费码？')){await api('/api/renewal-codes/'+id,{method:'DELETE'});loadCodes()}}
 async function saveReality(){try{let x=await api('/api/reality',{method:'PUT',body:JSON.stringify({server_name:r_sni.value,dest:r_dest.value,short_id:r_sid.value,ws_path:r_ws.value})});r_msg.textContent='已保存';r_pub.value=x.public_key}catch(e){r_msg.textContent=e.message}}
 async function saveTLS(){try{await api('/api/tls',{method:'PUT',body:JSON.stringify({server_name:t_sni.value,cert_file:t_cert.value,key_file:t_key.value})});t_msg.textContent='已保存'}catch(e){t_msg.textContent=e.message}}
-async function init(){renderPorts();let r=await api('/api/reality');r_sni.value=r.server_name;r_dest.value=r.dest;r_sid.value=r.short_id;r_ws.value=r.ws_path;r_pub.value=r.public_key;let t=await api('/api/tls');t_sni.value=t.server_name;t_cert.value=t.cert_file;t_key.value=t.key_file;load()}init();
+async function init(){renderPorts();loadCodes();let r=await api('/api/reality');r_sni.value=r.server_name;r_dest.value=r.dest;r_sid.value=r.short_id;r_ws.value=r.ws_path;r_pub.value=r.public_key;let t=await api('/api/tls');t_sni.value=t.server_name;t_cert.value=t.cert_file;t_key.value=t.key_file;load()}init();
 </script></html>""".replace("__PROTOCOLS__",protocol_html).replace("__PROTOCOL_KEYS__",json.dumps(list(PROTOCOLS))))
 
 @app.get("/health")
