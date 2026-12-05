@@ -1,4 +1,4 @@
-import os, sqlite3, secrets, hmac, threading, time, base64, json, re
+import os, sqlite3, secrets, hmac, threading, time, base64, json, re, hashlib
 from datetime import datetime, timezone
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
@@ -28,8 +28,9 @@ def conn():
       ("anytls_password","TEXT"),("naive_username","TEXT"),("naive_password","TEXT"),("shadowtls_password","TEXT")]
     for col,typ in additions:
         if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
-    for col,typ in [("traffic_limit_bytes","INTEGER NOT NULL DEFAULT 0"),("traffic_used_bytes","INTEGER NOT NULL DEFAULT 0")]:
+    for col,typ in [("traffic_limit_bytes","INTEGER NOT NULL DEFAULT 0"),("traffic_used_bytes","INTEGER NOT NULL DEFAULT 0"),("password_hash","TEXT")]:
         if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
+    c.execute("CREATE TABLE IF NOT EXISTS portal_sessions (token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL,expires_at TEXT NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     c.execute("""CREATE TABLE IF NOT EXISTS renewal_codes(
       id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL,
@@ -37,6 +38,27 @@ def conn():
       created_at TEXT NOT NULL, used_at TEXT, used_by INTEGER,
       revoked INTEGER NOT NULL DEFAULT 0)""")
     c.commit(); return c
+
+def password_hash(password):
+    salt=secrets.token_hex(16)
+    digest=hashlib.pbkdf2_hmac("sha256",password.encode(),bytes.fromhex(salt),240000).hex()
+    return salt+"$"+digest
+
+def password_verify(password, stored):
+    try:
+        salt,digest=stored.split("$",1)
+        actual=hashlib.pbkdf2_hmac("sha256",password.encode(),bytes.fromhex(salt),240000).hex()
+        return hmac.compare_digest(actual,digest)
+    except Exception: return False
+
+def portal_user(req):
+    token=req.cookies.get("nm_portal")
+    if not token: raise HTTPException(401,"请先登录")
+    c=conn()
+    row=c.execute("SELECT u.* FROM portal_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",(hashlib.sha256(token.encode()).hexdigest(),datetime.now(timezone.utc).isoformat())).fetchone()
+    c.close()
+    if not row: raise HTTPException(401,"登录已过期，请重新登录")
+    return dict(row)
 
 def auth(req):
     a=req.headers.get("authorization","")
@@ -85,7 +107,7 @@ def expiry_worker():
             for r in c.execute("SELECT id,expires_at FROM users").fetchall():
                 if datetime.fromisoformat(r["expires_at"]) <= datetime.now(timezone.utc): expired.append(r["id"])
             if expired:
-                c.executemany("DELETE FROM users WHERE id=?",[(i,) for i in expired]); c.commit()
+                c.executemany("UPDATE users SET enabled=0 WHERE id=?",[(i,) for i in expired]); c.commit()
             c.close(); rebuild()
         except Exception as e: print("Core config refresh failed:",e,flush=True)
         time.sleep(30)
@@ -104,6 +126,14 @@ class UserIn(BaseModel):
     ports:dict[str,int]|None=None
     ss_method:str="aes-128-gcm"
     traffic_limit_gb:float=Field(default=500,ge=0,le=1000000)
+    portal_password:str=Field(default="",max_length=128)
+
+class PortalLoginIn(BaseModel):
+    username:str=Field(min_length=1,max_length=80)
+    password:str=Field(min_length=1,max_length=128)
+
+class RedeemIn(BaseModel):
+    code:str=Field(min_length=4,max_length=100)
 
 class QuotaIn(BaseModel):
     traffic_limit_gb:float=Field(ge=0,le=1000000)
@@ -137,9 +167,9 @@ input,button,select{padding:9px;margin:4px;border:1px solid #cbd0d7;border-radiu
 table{width:100%;border-collapse:collapse;display:block;overflow:auto}td,th{padding:8px;border-bottom:1px solid #e5e7eb;text-align:left;white-space:nowrap}
 textarea{width:98%;min-height:100px}.muted{color:#667085}.qr{width:130px;height:130px}
 </style>
-<h2>NodeManager 节点用户管理</h2>
+<h2>NodeManager 节点用户管理</h2><p><a href="/portal" target="_blank">打开用户中心</a></p>
 <section><h3>创建用户</h3>
-<input id="name" placeholder="用户名"><input id="date" type="datetime-local">
+<input id="name" placeholder="用户中心登录用户名"><input id="portal_password" type="text" placeholder="登录密码（留空自动生成）"><input id="date" type="datetime-local">
 <h4>选择协议（可多选）</h4><div>__PROTOCOLS__</div>
 <p>端口分配：<select id="mode" onchange="renderPorts()"><option value="random">随机分配</option><option value="custom">自定义端口</option></select></p>
 <div id="ports"></div>
@@ -162,7 +192,7 @@ const protocols=__PROTOCOL_KEYS__;
 async function api(p,o={}){let r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...(o.headers||{})}});let j=await r.json();if(!r.ok)throw Error(j.detail||'请求失败');return j}
 function selected(){return [...document.querySelectorAll('.proto-check:checked')].map(x=>x.value)}
 function renderPorts(){let s=selected();document.getElementById('ports').innerHTML=document.getElementById('mode').value==='custom'?s.map(p=>'<label class="port">'+p+' <input type="number" min="1" max="65535" id="port_'+p+'" placeholder="端口"></label>').join(''):'随机分配所选协议的独立端口'}
-async function add(){try{let d=new Date(document.getElementById('date').value),n=document.getElementById('name').value,ps=selected(),mode=document.getElementById('mode').value;if(!n||isNaN(d))throw Error('请填写用户名和到期时间');if(!ps.length)throw Error('至少选择一个协议');let body={name:n,expires_at:d.toISOString(),protocols:ps,port_mode:mode,ss_method:document.getElementById('ss_method').value};if(mode==='custom'){body.ports={};for(let p of ps)body.ports[p]=Number(document.getElementById('port_'+p).value)}let x=await api('/api/users',{method:'POST',body:JSON.stringify(body)});document.getElementById('msg').innerHTML='创建成功，端口：'+JSON.stringify(x.ports)+'<br>订阅：<a target="_blank" href="'+x.subscription+'">'+x.subscription+'</a><br>'+x.links.join('<br>');load()}catch(e){document.getElementById('msg').textContent=e.message}}
+async function add(){try{let d=new Date(document.getElementById('date').value),n=document.getElementById('name').value,ps=selected(),mode=document.getElementById('mode').value;if(!n||isNaN(d))throw Error('请填写用户名和到期时间');if(!ps.length)throw Error('至少选择一个协议');let body={name:n,portal_password:document.getElementById('portal_password').value,expires_at:d.toISOString(),protocols:ps,port_mode:mode,ss_method:document.getElementById('ss_method').value};if(mode==='custom'){body.ports={};for(let p of ps)body.ports[p]=Number(document.getElementById('port_'+p).value)}let x=await api('/api/users',{method:'POST',body:JSON.stringify(body)});document.getElementById('msg').innerHTML='创建成功，端口：'+JSON.stringify(x.ports)+'<br>订阅：<a target="_blank" href="'+x.subscription+'">'+x.subscription+'</a><br>'+x.links.join('<br>');load()}catch(e){document.getElementById('msg').textContent=e.message}}
 async function load(){let a=await api('/api/users');document.getElementById('list').innerHTML='<table><tr><th>ID</th><th>用户</th><th>协议</th><th>端口</th><th>到期</th><th>订阅</th><th>操作</th></tr>'+a.map(x=>'<tr><td>'+x.id+'</td><td>'+x.name+'</td><td>'+x.protocols.join(', ')+'</td><td>'+JSON.stringify(x.ports)+'</td><td>'+x.expires_at+'</td><td><a target="_blank" href="'+x.subscription+'">订阅</a><br>'+x.protocols.map(p=>'<a target="_blank" href="/api/users/'+x.id+'/qr/'+p+'">'+p+' QR</a>').join(' ')+'</td><td><button onclick="del('+x.id+')">删除</button></td></tr>').join('')+'</table>'}
 async function del(id){if(confirm('确定删除用户并立即从两个核心移除？')){await api('/api/users/'+id,{method:'DELETE'});load()}}
 async function saveReality(){try{let x=await api('/api/reality',{method:'PUT',body:JSON.stringify({server_name:r_sni.value,dest:r_dest.value,short_id:r_sid.value,ws_path:r_ws.value})});r_msg.textContent='已保存';r_pub.value=x.public_key}catch(e){r_msg.textContent=e.message}}
@@ -229,12 +259,15 @@ def add_user(data:UserIn,req:Request):
         except Exception: pass
     try: ports=allocate_protocol_ports(selected,used,data.ports if data.port_mode=="custom" else None)
     except (ValueError,RuntimeError) as e: raise HTTPException(400,str(e))
+    if any(r["name"].casefold()==data.name.casefold() for r in rows()): raise HTTPException(400,"用户中心用户名已存在")
+    portal_password=data.portal_password or secrets.token_urlsafe(9)
+    if len(portal_password)<8: raise HTTPException(400,"用户中心密码至少 8 位")
     token=secrets.token_urlsafe(32); uid=str(__import__("uuid").uuid4()); email=secrets.token_hex(4)+"@nodemanager"
     credentials=generate_protocol_credentials(); ss=generate_ss_password(data.ss_method)
     c=conn()
     try:
-        fields=["name","token","expires_at","created_at","uuid","ss_password","email","ports_json","ss_method","protocols_json","traffic_limit_bytes","traffic_used_bytes"]+list(credentials)
-        values=[data.name,token,exp.isoformat(),datetime.now(timezone.utc).isoformat(),uid,ss,email,json.dumps(ports),data.ss_method,json.dumps(selected),int(data.traffic_limit_gb*1024**3),0]+list(credentials.values())
+        fields=["name","token","expires_at","created_at","uuid","ss_password","email","ports_json","ss_method","protocols_json","traffic_limit_bytes","traffic_used_bytes","password_hash"]+list(credentials)
+        values=[data.name,token,exp.isoformat(),datetime.now(timezone.utc).isoformat(),uid,ss,email,json.dumps(ports),data.ss_method,json.dumps(selected),int(data.traffic_limit_gb*1024**3),0,password_hash(portal_password)]+list(credentials.values())
         cur=c.execute("INSERT INTO users("+",".join(fields)+") VALUES("+",".join("?" for _ in fields)+")",values)
         c.commit(); new_id=cur.lastrowid
     finally: c.close()
@@ -245,7 +278,7 @@ def add_user(data:UserIn,req:Request):
     user=next(x for x in rows() if x["id"]==new_id); info=_last_info
     links=make_links(user,HOST,info,tls)
     return {"id":new_id,"name":data.name,"token":token,"expires_at":exp.isoformat(),"protocols":selected,"ports":ports,
-      "subscription":(BASE+"/sub/"+token if BASE else "/sub/"+token),"links":links}
+      "subscription":(BASE+"/sub/"+token if BASE else "/sub/"+token),"links":links,"username":data.name,"portal_password":portal_password}
 
 @app.delete("/api/users/{uid}")
 def delete_user(uid:int,req:Request):
