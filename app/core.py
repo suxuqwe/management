@@ -18,14 +18,14 @@ METHOD=os.getenv("SHADOWSOCKS_METHOD","aes-128-gcm")
 def reality_keys():
     p=DATA/"reality.json"
     if p.exists():
-        d=json.loads(p.read_text()); return d["private_key"],d["public_key"],d["short_id"],d["short_id"]
+        d=json.loads(p.read_text()); return d["private_key"],d["public_key"],d["short_id"]
     key=X25519PrivateKey.generate()
     prv=key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption())
     pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
     enc=lambda b:base64.urlsafe_b64encode(b).decode().rstrip("=")
     d={"private_key":enc(prv),"public_key":enc(pub),"short_id":secrets.token_hex(8)}
     p.parent.mkdir(parents=True,exist_ok=True); p.write_text(json.dumps(d)); p.chmod(0o600)
-    return d["private_key"],d["public_key"]
+    return d["private_key"],d["public_key"],d["short_id"]
 
 def build_config(users):
     private,public,short_id=reality_keys()
