@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 TMP=tempfile.TemporaryDirectory()
 os.environ["DATABASE"]=TMP.name+"/db.sqlite"
 os.environ["XRAY_SHARED"]=TMP.name+"/shared"
+os.environ["SINGBOX_SHARED"]=TMP.name+"/singbox"
 from app.core import build_config, make_links, reality_keys, allocate_ports, generate_ss_password, SS_METHODS
 
 class CoreTests(unittest.TestCase):
