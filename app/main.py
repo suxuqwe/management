@@ -357,3 +357,69 @@ def revoke_renewal_code(code_id:int,req:Request):
     c.commit(); c.close()
     if not cur.rowcount: raise HTTPException(404,"续费码不存在或已使用")
     return {"ok":True}
+
+
+@app.get("/portal",response_class=HTMLResponse)
+def portal_page():
+    return HTMLResponse("""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>用户中心</title>
+<style>body{font:15px system-ui;max-width:650px;margin:35px auto;padding:0 15px;background:#f3f5f8;color:#20242a}section{background:white;padding:20px;border-radius:12px;margin:14px 0}input,button{padding:11px;margin:5px 0;border:1px solid #ccd2da;border-radius:7px;box-sizing:border-box}input{width:100%}button{cursor:pointer}a{word-break:break-all}</style>
+<h2>NodeManager 用户中心</h2><section id="login"><h3>账号登录</h3><input id="username" placeholder="用户名"><input id="password" type="password" placeholder="密码"><button onclick="login()">登录</button><p id="loginmsg"></p></section>
+<section id="dashboard" hidden><h3 id="welcome">账户信息</h3><p id="info"></p><p>订阅地址：<a id="sub"></a></p><h3>兑换续费码</h3><input id="code" placeholder="输入续费码"><button onclick="redeem()">立即兑换</button><p id="redeemmsg"></p><button onclick="logout()">退出登录</button></section>
+<script>
+async function api(p,o={}){let r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...(o.headers||{})}});let j=await r.json();if(!r.ok)throw Error(j.detail||'请求失败');return j}
+async function login(){try{await api('/api/portal/login',{method:'POST',body:JSON.stringify({username:username.value,password:password.value})});await load()}catch(e){loginmsg.textContent=e.message}}
+async function load(){try{let x=await api('/api/portal/me');login.hidden=true;dashboard.hidden=false;welcome.textContent='你好，'+x.username;info.textContent='到期时间：'+x.expires_at+'；流量：'+x.used_gb+' GB / '+(x.limit_gb===0?'不限':x.limit_gb+' GB');sub.href=x.subscription;sub.textContent=x.subscription}catch(e){login.hidden=false;dashboard.hidden=true}}
+async function redeem(){try{let x=await api('/api/portal/redeem',{method:'POST',body:JSON.stringify({code:code.value.trim()})});redeemmsg.textContent='兑换成功！新的到期时间：'+x.expires_at+'；流量额度：'+x.limit_gb+' GB';code.value='';await load()}catch(e){redeemmsg.textContent=e.message}}
+async function logout(){await fetch('/api/portal/logout',{method:'POST'});load()}load();
+</script></html>""")
+
+@app.post("/api/portal/login")
+def portal_login(data:PortalLoginIn,req:Request):
+    c=conn()
+    matches=c.execute("SELECT * FROM users WHERE name=? COLLATE NOCASE",(data.username,)).fetchall()
+    if len(matches)!=1 or not matches[0]["password_hash"] or not password_verify(data.password,matches[0]["password_hash"]):
+        c.close(); raise HTTPException(401,"用户名或密码错误")
+    user=matches[0]
+    token=secrets.token_urlsafe(32); digest=hashlib.sha256(token.encode()).hexdigest()
+    expiry=(datetime.now(timezone.utc)+__import__("datetime").timedelta(days=30)).isoformat()
+    c.execute("INSERT INTO portal_sessions(token_hash,user_id,expires_at) VALUES(?,?,?)",(digest,user["id"],expiry)); c.commit(); c.close()
+    out=Response(content='{"ok":true}',media_type="application/json")
+    out.set_cookie("nm_portal",token,max_age=30*86400,httponly=True,secure=req.url.scheme=="https",samesite="lax",path="/")
+    return out
+
+@app.post("/api/portal/logout")
+def portal_logout(req:Request):
+    token=req.cookies.get("nm_portal")
+    if token:
+        c=conn(); c.execute("DELETE FROM portal_sessions WHERE token_hash=?",(hashlib.sha256(token.encode()).hexdigest(),)); c.commit(); c.close()
+    out=Response(content='{"ok":true}',media_type="application/json"); out.delete_cookie("nm_portal",path="/"); return out
+
+@app.get("/api/portal/me")
+def portal_me(req:Request):
+    u=portal_user(req); now=datetime.now(timezone.utc)
+    limit=int(u.get("traffic_limit_bytes") or 0); used=int(u.get("traffic_used_bytes") or 0)
+    return {"username":u["name"],"expires_at":u["expires_at"],"enabled":bool(u["enabled"]) and datetime.fromisoformat(u["expires_at"])>now,
+      "limit_gb":round(limit/1024**3,3),"used_gb":round(used/1024**3,3),
+      "subscription":(BASE+"/sub/"+u["token"] if BASE else "/sub/"+u["token"])}
+
+@app.post("/api/portal/redeem")
+def portal_redeem(data:RedeemIn,req:Request):
+    u=portal_user(req); code=data.code.strip().upper(); now=datetime.now(timezone.utc)
+    c=conn()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        item=c.execute("SELECT * FROM renewal_codes WHERE code=?",(code,)).fetchone()
+        if not item or item["revoked"] or item["used_at"]: raise HTTPException(400,"续费码无效、已使用或已撤销")
+        current=datetime.fromisoformat(u["expires_at"])
+        start=current if current>now else now
+        new_expiry=(start+__import__("datetime").timedelta(days=int(item["days"]))).isoformat()
+        new_limit=int(u.get("traffic_limit_bytes") or 0)+int(item["traffic_bytes"])
+        c.execute("UPDATE users SET expires_at=?,enabled=1,traffic_limit_bytes=? WHERE id=?",(new_expiry,new_limit,u["id"]))
+        cur=c.execute("UPDATE renewal_codes SET used_at=?,used_by=? WHERE id=? AND used_at IS NULL AND revoked=0",(now.isoformat(),u["id"],item["id"]))
+        if cur.rowcount!=1: raise HTTPException(400,"续费码已被使用")
+        c.commit()
+    except Exception:
+        c.rollback(); raise
+    finally: c.close()
+    rebuild()
+    return {"ok":True,"expires_at":new_expiry,"limit_gb":round(new_limit/1024**3,3)}
