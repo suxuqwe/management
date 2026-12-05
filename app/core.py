@@ -95,6 +95,6 @@ def make_links(u,host,info):
     v=f'vless://{u["uuid"]}@{host}:{ports["vless"]}?encryption=none&security=reality&sni={info["sni"]}&fp=chrome&pbk={info["public_key"]}&sid={info["short_id"]}&type=tcp#{name}-VLESS-Reality'
     vm={"v":"2","ps":name+"-VMess-WS","add":host,"port":str(ports["vmess"]),"id":u["uuid"],"aid":"0","scy":"auto","net":"ws","type":"none","host":"","path":info["ws_path"],"tls":""}
     vmess="vmess://"+base64.b64encode(json.dumps(vm,separators=(",",":")).encode()).decode()
-    raw=base64.b64encode(f'{u.get("ss_method") or info["method"]}:{u["ss_password"]}'.encode()).decode()
+    raw=base64.urlsafe_b64encode(f'{u.get("ss_method") or info["method"]}:{u["ss_password"]}'.encode()).decode().rstrip("=")
     ss=f'ss://{raw}@{host}:{ports["ss"]}#{name}-SS'
     return [v,vmess,ss]
