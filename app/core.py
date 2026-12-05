@@ -28,13 +28,14 @@ def reality_keys():
 
 def port_available(port):
     for family, address in ((socket.AF_INET,("0.0.0.0",port)),(socket.AF_INET6,("::",port))):
-        s=socket.socket(family,socket.SOCK_STREAM)
-        try:
-            s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-            s.bind(address)
-        except OSError:
-            if family==socket.AF_INET: return False
-        finally: s.close()
+        for socktype in (socket.SOCK_STREAM,socket.SOCK_DGRAM):
+            s=socket.socket(family,socktype)
+            try:
+                s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                s.bind(address)
+            except OSError:
+                if family==socket.AF_INET: return False
+            finally: s.close()
     return True
 
 def allocate_ports(used=None, custom=None):
