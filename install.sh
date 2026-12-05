@@ -2,11 +2,20 @@
 set -euo pipefail
 REPO="https://github.com/suxuqwe/management.git"
 DIR="/opt/nodemanager"
-if ! command -v docker >/dev/null 2>&1; then
-  echo "未检测到 Docker，开始安装 Docker..."
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
+if [ "$(id -u)" -ne 0 ]; then echo "请使用 root 执行"; exit 1; fi
+if ! command -v apt-get >/dev/null 2>&1 && ! command -v dnf >/dev/null 2>&1 && ! command -v yum >/dev/null 2>&1; then
+  echo "暂不支持此系统的自动安装依赖"; exit 1
 fi
+if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1; then apt-get update -y && apt-get install -y git curl openssl
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y git curl openssl
+  else yum install -y git curl openssl; fi
+fi
+if ! command -v docker >/dev/null 2>&1; then
+  echo "未检测到 Docker，开始安装..."
+  curl -fsSL https://get.docker.com | sh
+fi
+systemctl enable --now docker
 if [ -d "$DIR/.git" ]; then
   git -C "$DIR" pull --ff-only
 else
@@ -16,16 +25,17 @@ fi
 cd "$DIR"
 if [ ! -f .env ]; then
   ADMIN_PASS="$(openssl rand -hex 16)"
+  PUBLIC_IP="$(curl -4fsS https://api.ipify.org 2>/dev/null || echo YOUR_SERVER_IP)"
   cat > .env <<EOF
 ADMIN_USER=admin
 ADMIN_PASSWORD=$ADMIN_PASS
-PUBLIC_BASE_URL=http://$(curl -4fsS https://api.ipify.org 2>/dev/null || echo YOUR_SERVER_IP):3000
+PUBLIC_BASE_URL=http://$PUBLIC_IP:3000
 EOF
   chmod 600 .env
   echo
   echo "后台账号：admin"
   echo "后台密码：$ADMIN_PASS"
-  echo "请保存密码！"
+  echo "请立即保存密码！"
 fi
 docker compose up -d --build
 echo
