@@ -28,7 +28,14 @@ def conn():
       ("anytls_password","TEXT"),("naive_username","TEXT"),("naive_password","TEXT"),("shadowtls_password","TEXT")]
     for col,typ in additions:
         if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
+    for col,typ in [("traffic_limit_bytes","INTEGER NOT NULL DEFAULT 0"),("traffic_used_bytes","INTEGER NOT NULL DEFAULT 0")]:
+        if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
     c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    c.execute("""CREATE TABLE IF NOT EXISTS renewal_codes(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL,
+      days INTEGER NOT NULL, traffic_bytes INTEGER NOT NULL,
+      created_at TEXT NOT NULL, used_at TEXT, used_by INTEGER,
+      revoked INTEGER NOT NULL DEFAULT 0)""")
     c.commit(); return c
 
 def auth(req):
@@ -96,6 +103,15 @@ class UserIn(BaseModel):
     port_mode:str="random"
     ports:dict[str,int]|None=None
     ss_method:str="aes-128-gcm"
+    traffic_limit_gb:float=Field(default=500,ge=0,le=1000000)
+
+class QuotaIn(BaseModel):
+    traffic_limit_gb:float=Field(ge=0,le=1000000)
+
+class RenewalBatchIn(BaseModel):
+    count:int=Field(default=1,ge=1,le=500)
+    days:int=Field(ge=1,le=3650)
+    traffic_gb:float=Field(ge=0,le=1000000)
 
 class RealityIn(BaseModel):
     server_name:str=Field(min_length=1,max_length=253)
@@ -217,8 +233,8 @@ def add_user(data:UserIn,req:Request):
     credentials=generate_protocol_credentials(); ss=generate_ss_password(data.ss_method)
     c=conn()
     try:
-        fields=["name","token","expires_at","created_at","uuid","ss_password","email","ports_json","ss_method","protocols_json"]+list(credentials)
-        values=[data.name,token,exp.isoformat(),datetime.now(timezone.utc).isoformat(),uid,ss,email,json.dumps(ports),data.ss_method,json.dumps(selected)]+list(credentials.values())
+        fields=["name","token","expires_at","created_at","uuid","ss_password","email","ports_json","ss_method","protocols_json","traffic_limit_bytes","traffic_used_bytes"]+list(credentials)
+        values=[data.name,token,exp.isoformat(),datetime.now(timezone.utc).isoformat(),uid,ss,email,json.dumps(ports),data.ss_method,json.dumps(selected),int(data.traffic_limit_gb*1024**3),0]+list(credentials.values())
         cur=c.execute("INSERT INTO users("+",".join(fields)+") VALUES("+",".join("?" for _ in fields)+")",values)
         c.commit(); new_id=cur.lastrowid
     finally: c.close()
@@ -264,3 +280,47 @@ def subscription(token:str):
     if not _last_info: rebuild()
     _,tls=get_settings(); links=make_links(user,HOST,_last_info,tls)
     return PlainTextResponse(base64.b64encode("\n".join(links).encode()).decode(),media_type="text/plain")
+
+
+@app.put("/api/users/{uid}/quota")
+def set_user_quota(uid:int,data:QuotaIn,req:Request):
+    auth(req)
+    c=conn()
+    cur=c.execute("UPDATE users SET traffic_limit_bytes=? WHERE id=?",(int(data.traffic_limit_gb*1024**3),uid))
+    c.commit(); c.close()
+    if not cur.rowcount: raise HTTPException(404,"用户不存在")
+    return {"ok":True,"user_id":uid,"traffic_limit_gb":data.traffic_limit_gb}
+
+@app.get("/api/renewal-codes")
+def list_renewal_codes(req:Request):
+    auth(req)
+    c=conn()
+    result=[dict(r) for r in c.execute("SELECT id,code,days,traffic_bytes,created_at,used_at,used_by,revoked FROM renewal_codes ORDER BY id DESC").fetchall()]
+    c.close()
+    for r in result: r["traffic_gb"]=round(r.pop("traffic_bytes")/1024**3,3)
+    return result
+
+@app.post("/api/renewal-codes")
+def create_renewal_codes(data:RenewalBatchIn,req:Request):
+    auth(req)
+    now=datetime.now(timezone.utc).isoformat()
+    traffic=int(data.traffic_gb*1024**3)
+    created=[]
+    c=conn()
+    try:
+        for _ in range(data.count):
+            code=secrets.token_urlsafe(12).replace("-","").replace("_","").upper()
+            c.execute("INSERT INTO renewal_codes(code,days,traffic_bytes,created_at) VALUES(?,?,?,?)",(code,data.days,traffic,now))
+            created.append({"code":code,"days":data.days,"traffic_gb":data.traffic_gb})
+        c.commit()
+    finally: c.close()
+    return {"created":len(created),"codes":created}
+
+@app.delete("/api/renewal-codes/{code_id}")
+def revoke_renewal_code(code_id:int,req:Request):
+    auth(req)
+    c=conn()
+    cur=c.execute("UPDATE renewal_codes SET revoked=1 WHERE id=? AND used_at IS NULL",(code_id,))
+    c.commit(); c.close()
+    if not cur.rowcount: raise HTTPException(404,"续费码不存在或已使用")
+    return {"ok":True}
