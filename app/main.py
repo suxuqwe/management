@@ -9,7 +9,7 @@ DB=os.getenv("DATABASE","/data/nodemanager.db")
 ADMIN=os.getenv("ADMIN_USER","admin")
 PASSWORD=os.getenv("ADMIN_PASSWORD","")
 BASE=os.getenv("PUBLIC_BASE_URL","").rstrip("/")
-HOST=os.getenv("NODE_HOST","").strip() or BASE.split("://")[-1].split(":")[0] if BASE else "YOUR_SERVER_IP"
+HOST=os.getenv("NODE_HOST","").strip() or (BASE.split("://")[-1].split(":")[0] if BASE else "YOUR_SERVER_IP")
 app=FastAPI(title="NodeManager",version="0.2.0")
 _last_info={}
 
