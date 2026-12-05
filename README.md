@@ -1,6 +1,6 @@
 # NodeManager
 
-Docker 部署的中文节点用户管理面板。当前版本接入 Xray Core，可用于基础真实节点联调测试。
+Docker 部署的中文节点用户管理面板。当前版本接入 Xray Core，支持每个用户独立分配节点端口。
 
 ## 一键安装
 
@@ -14,19 +14,21 @@ bash <(curl -fsSL https://raw.githubusercontent.com/suxuqwe/management/main/inst
 
 ## 已接入协议
 
-- VLESS + TCP + REALITY：默认 TCP 443，自动生成 X25519 密钥对和 shortId。
-- VMess + WebSocket：默认 TCP 8080，路径 /nmws（当前明文 WS）。
-- Shadowsocks：默认 TCP/UDP 8388，aes-128-gcm。
+- VLESS + TCP + REALITY
+- VMess + WebSocket（当前明文 WS）
+- Shadowsocks（TCP/UDP，aes-128-gcm）
 
-创建用户时自动生成各协议客户端参数和订阅链接。订阅内容为 base64 编码的多协议 URI。用户删除后会从 Xray 配置移除；到期后台轮询后自动删除数据库记录并从节点移除（最长约 30 秒）。
+每个用户创建时，三种协议分别获得独立端口。订阅自动生成三种协议客户端链接；删除用户或到期后，对应端口和客户端配置会从 Xray 配置中移除。
 
-## 端口
+## 端口分配
 
-需要在服务器防火墙和云平台安全组放行：
-- TCP 3000：管理面板（建议只允许自己的管理 IP 访问）
-- TCP 443：VLESS Reality
-- TCP 8080：VMess WS
-- TCP/UDP 8388：Shadowsocks
+创建用户时可选择：
+- 随机端口：默认从 10000-65535 中分配，自动检查端口是否已占用。
+- 自定义端口：每种协议可单独填写 1-65535 范围内的端口；端口不能重复或被占用。
+
+Xray 和管理端使用 Docker host 网络模式，端口直接监听宿主机，不再依赖逐个写 Docker ports 映射。服务器防火墙及云平台安全组仍需放行实际分配的 TCP/UDP 端口。随机端口范围可在 .env 设置 RANDOM_PORT_MIN、RANDOM_PORT_MAX；自定义端口范围为 1-65535。
+
+管理面板 TCP 3000 建议只允许自己的管理 IP 访问。
 
 ## 修改节点域名
 
@@ -43,8 +45,8 @@ REALITY_DEST=www.microsoft.com:443
 
 - sing-box 核心及 sing-box 管理适配
 - Trojan TLS、证书自动申请/续签
-- 流量统计及在线人数的后台展示（Xray 配置已开启用户流量统计计数策略，但尚未接入 Stats API 展示）
+- 流量统计及在线人数的后台展示（尚未接入 Xray Stats API）
 - 二维码、完整 Reality 可视化向导
 - 自动化客户端互通测试
 
-此版本适合先在测试 VPS 上验证 Xray 进程、端口监听、客户端连接和订阅导入。不是完整生产版本。建议管理端口 3000 限制来源 IP，并在反向代理后启用 HTTPS。
+此版本适合先在测试 VPS 上验证 Xray 进程、端口监听、客户端连接和订阅导入。不是完整生产版本。管理端口 3000 建议限制来源 IP，并在反向代理后启用 HTTPS。
