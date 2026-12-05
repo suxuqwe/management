@@ -1,0 +1,30 @@
+name: NodeManager CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  build-and-xray-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python
+        run: |
+          pip install -r requirements.txt
+          python -m compileall -q app
+      - name: Build and start stack
+        run: |
+          printf 'ADMIN_USER=admin\nADMIN_PASSWORD=ci-test-password\nPUBLIC_BASE_URL=http://127.0.0.1:3000\nNODE_HOST=127.0.0.1\n' > .env
+          docker compose up -d --build
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/health; then break; fi
+            sleep 2
+          done
+          docker exec nodemanager-xray xray run -test -c /etc/xray/config.json
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
