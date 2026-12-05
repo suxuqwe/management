@@ -1,28 +1,34 @@
-import os, sqlite3, secrets, hmac, threading, time, base64, json
+import os, sqlite3, secrets, hmac, threading, time, base64, json, re
 from datetime import datetime, timezone
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
-from app.core import build_config, make_links, allocate_ports, generate_ss_password, SS_METHODS
+from app.core import build_config, make_links, allocate_protocol_ports, generate_ss_password, SS_METHODS, ALL_PROTOCOLS, reality_keys
+from app.protocols import generate_protocol_credentials, PROTOCOLS
 
 DB=os.getenv("DATABASE","/data/nodemanager.db")
 ADMIN=os.getenv("ADMIN_USER","admin")
 PASSWORD=os.getenv("ADMIN_PASSWORD","")
 BASE=os.getenv("PUBLIC_BASE_URL","").rstrip("/")
 HOST=os.getenv("NODE_HOST","").strip() or (BASE.split("://")[-1].split(":")[0] if BASE else "YOUR_SERVER_IP")
-app=FastAPI(title="NodeManager",version="0.3.0")
+DEFAULT_PROTOCOLS=["vless","vmess","shadowsocks"]
+app=FastAPI(title="NodeManager",version="0.4.0")
 _last_info={}
 
 def conn():
-    os.makedirs(os.path.dirname(DB),exist_ok=True)
+    os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
     c=sqlite3.connect(DB); c.row_factory=sqlite3.Row
     c.execute("""CREATE TABLE IF NOT EXISTS users(
       id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,token TEXT UNIQUE NOT NULL,
       expires_at TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,
       uuid TEXT,ss_password TEXT,email TEXT,ports_json TEXT)""")
     cols={r[1] for r in c.execute("PRAGMA table_info(users)").fetchall()}
-    for col,typ in [("uuid","TEXT"),("ss_password","TEXT"),("email","TEXT"),("ports_json","TEXT"),("ss_method","TEXT")]:
+    additions=[("uuid","TEXT"),("ss_password","TEXT"),("email","TEXT"),("ports_json","TEXT"),("ss_method","TEXT"),
+      ("protocols_json","TEXT"),("trojan_password","TEXT"),("hysteria2_password","TEXT"),("tuic_password","TEXT"),
+      ("anytls_password","TEXT"),("naive_username","TEXT"),("naive_password","TEXT"),("shadowtls_password","TEXT")]
+    for col,typ in additions:
         if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
+    c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     c.commit(); return c
 
 def auth(req):
@@ -35,24 +41,35 @@ def auth(req):
 def rows():
     c=conn(); r=[dict(x) for x in c.execute("SELECT * FROM users ORDER BY id DESC").fetchall()]; c.close(); return r
 
-def ensure_legacy_ports():
+def get_settings():
+    c=conn(); d={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings").fetchall()}; c.close()
+    reality={"server_name":d.get("reality_server_name") or os.getenv("REALITY_SERVER_NAME","www.microsoft.com"),
+      "dest":d.get("reality_dest") or os.getenv("REALITY_DEST","www.microsoft.com:443"),
+      "short_id":d.get("reality_short_id") or reality_keys()[2],"ws_path":d.get("reality_ws_path") or "/nmws"}
+    tls={"server_name":d.get("tls_server_name") or reality["server_name"],"cert_file":d.get("tls_cert_file",""),"key_file":d.get("tls_key_file","")}
+    return reality,tls
+
+def save_settings(values):
     c=conn()
-    existing=[dict(x) for x in c.execute("SELECT id,ports_json FROM users").fetchall()]
-    used=set()
-    for x in existing:
-        if x["ports_json"]:
-            try: used.update(int(v) for v in json.loads(x["ports_json"]).values())
-            except Exception: pass
-    for x in existing:
-        if not x["ports_json"]:
-            p=allocate_ports(used=used); used.update(p.values())
-            c.execute("UPDATE users SET ports_json=? WHERE id=?",(json.dumps(p),x["id"]))
+    for k,v in values.items(): c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(k,str(v)))
     c.commit(); c.close()
 
 def rebuild():
     global _last_info
-    ensure_legacy_ports()
-    _last_info=build_config(rows())
+    reality,tls=get_settings()
+    _last_info=build_config(rows(),reality,tls)
+
+def migrate_legacy():
+    c=conn()
+    for r in c.execute("SELECT * FROM users").fetchall():
+        d=dict(r); updates={}
+        if not d.get("protocols_json"): updates["protocols_json"]=json.dumps(DEFAULT_PROTOCOLS)
+        if not d.get("trojan_password") or not d.get("hysteria2_password"):
+            updates.update({k:v for k,v in generate_protocol_credentials().items() if not d.get(k)})
+        if not d.get("email"): updates["email"]=secrets.token_hex(4)+"@nodemanager"
+        if updates:
+            c.execute("UPDATE users SET "+",".join(k+"=?" for k in updates)+" WHERE id=?",(*updates.values(),d["id"]))
+    c.commit(); c.close()
 
 def expiry_worker():
     while True:
@@ -63,34 +80,116 @@ def expiry_worker():
             if expired:
                 c.executemany("DELETE FROM users WHERE id=?",[(i,) for i in expired]); c.commit()
             c.close(); rebuild()
-        except Exception as e: print("Xray config refresh failed:",e,flush=True)
+        except Exception as e: print("Core config refresh failed:",e,flush=True)
         time.sleep(30)
 
 @app.on_event("startup")
 def startup():
+    migrate_legacy()
     rebuild()
     threading.Thread(target=expiry_worker,daemon=True).start()
 
 class UserIn(BaseModel):
     name:str=Field(min_length=1,max_length=80)
     expires_at:str
+    protocols:list[str]=Field(default_factory=lambda:DEFAULT_PROTOCOLS)
     port_mode:str="random"
     ports:dict[str,int]|None=None
     ss_method:str="aes-128-gcm"
 
+class RealityIn(BaseModel):
+    server_name:str=Field(min_length=1,max_length=253)
+    dest:str=Field(min_length=3,max_length=300)
+    short_id:str=Field(min_length=2,max_length=16)
+    ws_path:str=Field(default="/nmws",min_length=1,max_length=100)
+
+class TLSIn(BaseModel):
+    server_name:str=Field(min_length=1,max_length=253)
+    cert_file:str=Field(min_length=1,max_length=500)
+    key_file:str=Field(min_length=1,max_length=500)
+
 @app.get("/",response_class=HTMLResponse)
 def home(req:Request):
     auth(req)
-    return HTMLResponse("""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>NodeManager</title><style>body{font:16px system-ui;max-width:1050px;margin:30px auto;padding:0 16px;background:#f5f6f8}section{background:white;padding:20px;border-radius:12px;margin:15px 0}input,button,select{padding:10px;margin:5px;border:1px solid #ccc;border-radius:6px}button{cursor:pointer}table{width:100%;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #ddd;text-align:left}small{color:#666}.ports{display:none}</style><h2>NodeManager 节点用户管理</h2><section><h3>创建用户</h3><input id="name" placeholder="用户名"><input id="date" type="datetime-local"><p>端口分配：<select id="mode" onchange="togglePorts()"><option value="random">随机分配端口（10000-65535）</option><option value="custom">自定义端口（1-65535）</option></select></p><div id="custom" class="ports"><input id="pv" type="number" min="1" max="65535" placeholder="VLESS 端口"><input id="pm" type="number" min="1" max="65535" placeholder="VMess 端口"><input id="ps" type="number" min="1" max="65535" placeholder="Shadowsocks 端口"></div><p>Shadowsocks 加密：<select id="ss_method"><option>chacha20-poly1305</option><option selected>aes-128-gcm</option><option>aes-256-gcm</option><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option><option>2022-blake3-chacha20-poly1305</option></select></p><button onclick="add()">创建用户</button><p id="msg"></p><small>每个用户独立端口；随机分配会检查端口占用。自定义端口支持 1-65535，三种协议端口不能重复。</small></section><section><h3>用户列表</h3><button onclick="load()">刷新</button><div id="list"></div></section><script>async function api(p,o={}){let r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...(o.headers||{})}});let j=await r.json();if(!r.ok)throw Error(j.detail||'请求失败');return j}function togglePorts(){document.getElementById('custom').style.display=document.getElementById('mode').value==='custom'?'block':'none'}async function load(){let a=await api('/api/users');document.getElementById('list').innerHTML='<table><tr><th>ID</th><th>用户</th><th>到期</th><th>端口</th><th>SS 加密</th><th>状态</th><th>订阅</th><th>操作</th></tr>'+a.map(x=>'<tr><td>'+x.id+'</td><td>'+x.name+'</td><td>'+x.expires_at+'</td><td>VLESS '+x.ports.vless+'<br>VMess '+x.ports.vmess+'<br>SS '+x.ports.ss+'</td><td>'+x.ss_method+'</td><td>'+(x.enabled?'启用':'已到期/禁用')+'</td><td><a target="_blank" href="'+x.subscription+'">订阅</a></td><td><button onclick="del('+x.id+')">删除</button></td></tr>').join('')+'</table>'}async function add(){try{let d=new Date(document.getElementById('date').value),n=document.getElementById('name').value,mode=document.getElementById('mode').value;if(!n||isNaN(d))throw Error('请填写用户名和到期时间');let body={name:n,expires_at:d.toISOString(),port_mode:mode,ss_method:document.getElementById('ss_method').value};if(mode==='custom')body.ports={vless:Number(pv.value),vmess:Number(pm.value),ss:Number(ps.value)};let x=await api('/api/users',{method:'POST',body:JSON.stringify(body)});document.getElementById('msg').innerHTML='创建成功。端口：VLESS '+x.ports.vless+' / VMess '+x.ports.vmess+' / SS '+x.ports.ss+'<br>订阅地址：<a target="_blank" href="'+x.subscription+'">'+x.subscription+'</a><br><textarea rows="5" style="width:95%">'+x.links.join(String.fromCharCode(10))+'</textarea>';load()}catch(e){document.getElementById('msg').textContent=e.message}}async function del(id){if(confirm('确定删除用户并立即从节点移除？')){await api('/api/users/'+id,{method:'DELETE'});load()}}load();</script></html>""")
+    protocol_html="".join(f'<label class="proto"><input type="checkbox" class="proto-check" value="{k}" {"checked" if k in DEFAULT_PROTOCOLS else ""} onchange="renderPorts()"> {v["label"]} <small>{v["core"]}</small></label>' for k,v in PROTOCOLS.items())
+    return HTMLResponse("""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>NodeManager</title>
+<style>
+body{font:15px system-ui;max-width:1150px;margin:25px auto;padding:0 14px;background:#f3f5f8;color:#20242a}section{background:white;padding:18px;border-radius:12px;margin:14px 0}
+input,button,select{padding:9px;margin:4px;border:1px solid #cbd0d7;border-radius:6px}button{cursor:pointer;background:#f7f8fa}
+.proto{display:inline-block;padding:8px;margin:4px;background:#f5f7fa;border-radius:7px}.proto small{color:#697386}
+#ports{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:5px}.port{display:flex;align-items:center}.port input{width:100px}
+table{width:100%;border-collapse:collapse;display:block;overflow:auto}td,th{padding:8px;border-bottom:1px solid #e5e7eb;text-align:left;white-space:nowrap}
+textarea{width:98%;min-height:100px}.muted{color:#667085}.qr{width:130px;height:130px}
+</style>
+<h2>NodeManager 节点用户管理</h2>
+<section><h3>创建用户</h3>
+<input id="name" placeholder="用户名"><input id="date" type="datetime-local">
+<h4>选择协议（可多选）</h4><div>__PROTOCOLS__</div>
+<p>端口分配：<select id="mode" onchange="renderPorts()"><option value="random">随机分配</option><option value="custom">自定义端口</option></select></p>
+<div id="ports"></div>
+<p>Shadowsocks 加密：<select id="ss_method"><option>chacha20-poly1305</option><option selected>aes-128-gcm</option><option>aes-256-gcm</option><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option><option>2022-blake3-chacha20-poly1305</option></select></p>
+<button onclick="add()">创建用户</button><p id="msg"></p>
+</section>
+<section><h3>Reality 可视化配置</h3>
+<p><input id="r_sni" placeholder="SNI / Server Name"><input id="r_dest" placeholder="目标地址 host:port"><input id="r_sid" placeholder="Short ID（十六进制）"><input id="r_ws" placeholder="VMess WS 路径"></p>
+<p><label>Public Key：<input id="r_pub" readonly style="width:360px"></label></p><button onclick="saveReality()">保存 Reality 设置</button><span id="r_msg" class="muted"></span>
+</section>
+<section><h3>TLS 证书配置（Trojan / Hysteria2 / TUIC / AnyTLS / NaiveProxy）</h3>
+<input id="t_sni" placeholder="证书域名"><input id="t_cert" placeholder="证书路径，例如 /etc/letsencrypt/live/example.com/fullchain.pem" style="width:420px">
+<input id="t_key" placeholder="私钥路径，例如 /etc/letsencrypt/live/example.com/privkey.pem" style="width:420px">
+<p><button onclick="saveTLS()">保存 TLS 配置</button> <span id="t_msg" class="muted"></span></p>
+<small>证书路径必须是容器内可读取的路径；当前 Compose 已只读挂载 /etc/letsencrypt。</small>
+</section>
+<section><h3>用户列表</h3><button onclick="load()">刷新</button><div id="list"></div></section>
+<script>
+const protocols=__PROTOCOL_KEYS__;
+async function api(p,o={}){let r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...(o.headers||{})}});let j=await r.json();if(!r.ok)throw Error(j.detail||'请求失败');return j}
+function selected(){return [...document.querySelectorAll('.proto-check:checked')].map(x=>x.value)}
+function renderPorts(){let s=selected();document.getElementById('ports').innerHTML=document.getElementById('mode').value==='custom'?s.map(p=>'<label class="port">'+p+' <input type="number" min="1" max="65535" id="port_'+p+'" placeholder="端口"></label>').join(''):'随机分配所选协议的独立端口'}
+async function add(){try{let d=new Date(document.getElementById('date').value),n=document.getElementById('name').value,ps=selected(),mode=document.getElementById('mode').value;if(!n||isNaN(d))throw Error('请填写用户名和到期时间');if(!ps.length)throw Error('至少选择一个协议');let body={name:n,expires_at:d.toISOString(),protocols:ps,port_mode:mode,ss_method:document.getElementById('ss_method').value};if(mode==='custom'){body.ports={};for(let p of ps)body.ports[p]=Number(document.getElementById('port_'+p).value)}let x=await api('/api/users',{method:'POST',body:JSON.stringify(body)});document.getElementById('msg').innerHTML='创建成功，端口：'+JSON.stringify(x.ports)+'<br>订阅：<a target="_blank" href="'+x.subscription+'">'+x.subscription+'</a><br>'+x.links.join('<br>');load()}catch(e){document.getElementById('msg').textContent=e.message}}
+async function load(){let a=await api('/api/users');document.getElementById('list').innerHTML='<table><tr><th>ID</th><th>用户</th><th>协议</th><th>端口</th><th>到期</th><th>订阅</th><th>操作</th></tr>'+a.map(x=>'<tr><td>'+x.id+'</td><td>'+x.name+'</td><td>'+x.protocols.join(', ')+'</td><td>'+JSON.stringify(x.ports)+'</td><td>'+x.expires_at+'</td><td><a target="_blank" href="'+x.subscription+'">订阅</a><br>'+x.protocols.map(p=>'<a target="_blank" href="/api/users/'+x.id+'/qr/'+p+'">'+p}+' QR</a>').join(' ')+'</td><td><button onclick="del('+x.id+')">删除</button></td></tr>').join('')+'</table>'}
+async function del(id){if(confirm('确定删除用户并立即从两个核心移除？')){await api('/api/users/'+id,{method:'DELETE'});load()}}
+async function saveReality(){try{let x=await api('/api/reality',{method:'PUT',body:JSON.stringify({server_name:r_sni.value,dest:r_dest.value,short_id:r_sid.value,ws_path:r_ws.value})});r_msg.textContent='已保存';r_pub.value=x.public_key}catch(e){r_msg.textContent=e.message}}
+async function saveTLS(){try{await api('/api/tls',{method:'PUT',body:JSON.stringify({server_name:t_sni.value,cert_file:t_cert.value,key_file:t_key.value})});t_msg.textContent='已保存'}catch(e){t_msg.textContent=e.message}}
+async function init(){renderPorts();let r=await api('/api/reality');r_sni.value=r.server_name;r_dest.value=r.dest;r_sid.value=r.short_id;r_ws.value=r.ws_path;r_pub.value=r.public_key;let t=await api('/api/tls');t_sni.value=t.server_name;t_cert.value=t.cert_file;t_key.value=t.key_file;load()}init();
+</script></html>""".replace("__PROTOCOLS__",protocol_html).replace("__PROTOCOL_KEYS__",json.dumps(list(PROTOCOLS))))
 
 @app.get("/health")
-def health(): return {"ok":True,"version":"0.3.0","xray_config":os.path.exists("/shared/xray/config.json")}
+def health():
+    return {"ok":True,"version":"0.4.0","xray_config":os.path.exists("/shared/xray/config.json"),"singbox_config":os.path.exists("/shared/sing-box/config.json")}
+
+@app.get("/api/reality")
+def get_reality(req:Request):
+    auth(req); reality,_=get_settings(); _,pub,_=reality_keys()
+    return {**reality,"public_key":pub}
+
+@app.put("/api/reality")
+def put_reality(data:RealityIn,req:Request):
+    auth(req)
+    if not re.fullmatch(r"[0-9a-fA-F]{2,16}",data.short_id): raise HTTPException(400,"Short ID 必须为 2-16 位十六进制字符")
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+",data.ws_path) or not data.ws_path.startswith("/"): raise HTTPException(400,"WS 路径格式无效")
+    save_settings({"reality_server_name":data.server_name,"reality_dest":data.dest,"reality_short_id":data.short_id.lower(),"reality_ws_path":data.ws_path})
+    rebuild(); _,pub,_=reality_keys(); return {"ok":True,"public_key":pub}
+
+@app.get("/api/tls")
+def get_tls(req:Request):
+    auth(req); _,tls=get_settings(); return tls
+
+@app.put("/api/tls")
+def put_tls(data:TLSIn,req:Request):
+    auth(req)
+    if not os.path.isfile(data.cert_file) or not os.path.isfile(data.key_file): raise HTTPException(400,"证书或私钥文件不存在（请填写容器内路径）")
+    save_settings({"tls_server_name":data.server_name,"tls_cert_file":data.cert_file,"tls_key_file":data.key_file})
+    rebuild(); return {"ok":True}
 
 @app.get("/api/users")
 def list_users(req:Request):
     auth(req); now=datetime.now(timezone.utc); result=[]
     for r in rows():
-        result.append(dict(id=r["id"],name=r["name"],expires_at=r["expires_at"],enabled=bool(r["enabled"]) and datetime.fromisoformat(r["expires_at"])>now,ports=json.loads(r["ports_json"] or "{}"),ss_method=r.get("ss_method") or "aes-128-gcm",subscription=(BASE+"/sub/"+r["token"] if BASE else "/sub/"+r["token"])))
+        selected=json.loads(r.get("protocols_json") or json.dumps(DEFAULT_PROTOCOLS))
+        result.append({"id":r["id"],"name":r["name"],"expires_at":r["expires_at"],"enabled":bool(r["enabled"]) and datetime.fromisoformat(r["expires_at"])>now,
+          "protocols":selected,"ports":json.loads(r["ports_json"] or "{}"),"ss_method":r.get("ss_method") or "aes-128-gcm",
+          "subscription":(BASE+"/sub/"+r["token"] if BASE else "/sub/"+r["token"])})
     return result
 
 @app.post("/api/users")
@@ -100,24 +199,37 @@ def add_user(data:UserIn,req:Request):
     except Exception: raise HTTPException(400,"到期时间必须为 ISO 日期时间")
     if exp.tzinfo is None: exp=exp.replace(tzinfo=timezone.utc)
     if exp<=datetime.now(timezone.utc): raise HTTPException(400,"到期时间必须在未来")
+    selected=list(dict.fromkeys(data.protocols))
+    if not selected or any(p not in ALL_PROTOCOLS for p in selected): raise HTTPException(400,"协议选择无效")
     if data.port_mode not in ("random","custom"): raise HTTPException(400,"端口模式无效")
     if data.ss_method not in SS_METHODS: raise HTTPException(400,"不支持的 Shadowsocks 加密方式")
+    _,tls=get_settings()
+    if any(p in ("trojan","hysteria2","tuic","anytls","naive") for p in selected):
+        if not tls.get("cert_file") or not tls.get("key_file") or not os.path.isfile(tls["cert_file"]) or not os.path.isfile(tls["key_file"]):
+            raise HTTPException(400,"所选协议需要先配置有效 TLS 证书和私钥")
     used=set()
     for r in rows():
         try: used.update(int(v) for v in json.loads(r.get("ports_json") or "{}").values())
         except Exception: pass
-    try:
-        ports=allocate_ports(used=used,custom=data.ports if data.port_mode=="custom" else None)
+    try: ports=allocate_protocol_ports(selected,used,data.ports if data.port_mode=="custom" else None)
     except (ValueError,RuntimeError) as e: raise HTTPException(400,str(e))
-    token=secrets.token_urlsafe(32); uid=str(__import__("uuid").uuid4()); ss=generate_ss_password(data.ss_method); email=secrets.token_hex(4)+"@nodemanager"
+    token=secrets.token_urlsafe(32); uid=str(__import__("uuid").uuid4()); email=secrets.token_hex(4)+"@nodemanager"
+    credentials=generate_protocol_credentials(); ss=generate_ss_password(data.ss_method)
     c=conn()
     try:
-        cur=c.execute("INSERT INTO users(name,token,expires_at,created_at,uuid,ss_password,email,ports_json,ss_method) VALUES(?,?,?,?,?,?,?,?,?)",(data.name,token,exp.isoformat(),datetime.now(timezone.utc).isoformat(),uid,ss,email,json.dumps(ports),data.ss_method))
+        fields=["name","token","expires_at","created_at","uuid","ss_password","email","ports_json","ss_method","protocols_json"]+list(credentials)
+        values=[data.name,token,exp.isoformat(),datetime.now(timezone.utc).isoformat(),uid,ss,email,json.dumps(ports),data.ss_method,json.dumps(selected)]+list(credentials.values())
+        cur=c.execute("INSERT INTO users("+",".join(fields)+") VALUES("+",".join("?" for _ in fields)+")",values)
         c.commit(); new_id=cur.lastrowid
     finally: c.close()
-    rebuild(); user=next(x for x in rows() if x["id"]==new_id)
-    links=make_links(user,HOST,_last_info)
-    return {"id":new_id,"name":data.name,"token":token,"expires_at":exp.isoformat(),"ports":ports,"ss_method":data.ss_method,"subscription":(BASE+"/sub/"+token if BASE else "/sub/"+token),"links":links}
+    try: rebuild()
+    except Exception as e:
+        c=conn(); c.execute("DELETE FROM users WHERE id=?",(new_id,)); c.commit(); c.close(); rebuild()
+        raise HTTPException(400,"核心配置生成失败："+str(e))
+    user=next(x for x in rows() if x["id"]==new_id); info=_last_info
+    links=make_links(user,HOST,info,tls)
+    return {"id":new_id,"name":data.name,"token":token,"expires_at":exp.isoformat(),"protocols":selected,"ports":ports,
+      "subscription":(BASE+"/sub/"+token if BASE else "/sub/"+token),"links":links}
 
 @app.delete("/api/users/{uid}")
 def delete_user(uid:int,req:Request):
@@ -125,10 +237,30 @@ def delete_user(uid:int,req:Request):
     if not cur.rowcount: raise HTTPException(404,"用户不存在")
     rebuild(); return {"ok":True}
 
+@app.get("/api/users/{uid}/qr/{proto}")
+def user_qr(uid:int,proto:str,req:Request):
+    auth(req)
+    user=next((r for r in rows() if r["id"]==uid),None)
+    if not user: raise HTTPException(404,"用户不存在")
+    selected=json.loads(user.get("protocols_json") or json.dumps(DEFAULT_PROTOCOLS))
+    if proto not in selected: raise HTTPException(404,"用户未启用此协议")
+    _,tls=get_settings(); links=make_links(user,HOST,_last_info or rebuild() or {},tls)
+    names={"vless":0,"vmess":1,"shadowsocks":2,"trojan":3,"hysteria2":4,"tuic":5,"anytls":6,"naive":7,"shadowtls":8}
+    # Filter links by their protocol URI scheme, not by positional assumptions.
+    prefixes={"vless":"vless://","vmess":"vmess://","shadowsocks":"ss://","trojan":"trojan://","hysteria2":"hy2://","tuic":"tuic://","anytls":"anytls://","naive":"https://","shadowtls":"ss://"}
+    link=next((x for x in links if x.startswith(prefixes[proto])),None)
+    if not link: raise HTTPException(400,"未能生成该协议链接")
+    import qrcode
+    from qrcode.image.svg import SvgPathImage
+    img=qrcode.make(link,image_factory=SvgPathImage)
+    from io import BytesIO
+    out=BytesIO(); img.save(out)
+    return Response(out.getvalue(),media_type="image/svg+xml")
+
 @app.get("/sub/{token}",response_class=PlainTextResponse)
 def subscription(token:str):
     user=next((r for r in rows() if r["token"]==token),None)
     if not user or not user["enabled"] or datetime.fromisoformat(user["expires_at"])<=datetime.now(timezone.utc): raise HTTPException(404,"订阅不存在或已到期")
     if not _last_info: rebuild()
-    links=make_links(user,HOST,_last_info)
+    _,tls=get_settings(); links=make_links(user,HOST,_last_info,tls)
     return PlainTextResponse(base64.b64encode("\n".join(links).encode()).decode(),media_type="text/plain")
