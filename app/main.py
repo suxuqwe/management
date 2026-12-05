@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
-from app.core import build_config, make_links, allocate_protocol_ports, generate_ss_password, SS_METHODS, ALL_PROTOCOLS, reality_keys
+from app.core import build_config, make_links, allocate_protocol_ports, generate_ss_password, SS_METHODS, ALL_PROTOCOLS, reality_keys, rotate_reality_keys
 from app.protocols import generate_protocol_credentials, PROTOCOLS
 
 DB=os.getenv("DATABASE","/data/nodemanager.db")
@@ -147,7 +147,11 @@ class RealityIn(BaseModel):
     server_name:str=Field(min_length=1,max_length=253)
     dest:str=Field(min_length=3,max_length=300)
     short_id:str=Field(min_length=2,max_length=16)
-    ws_path:str=Field(default="/nmws",min_length=1,max_length=100)
+    ws_path:str=Field(default="/nmws",max_length=100)
+
+class RealityRandomIn(BaseModel):
+    sni_list:list[str]=Field(min_length=1,max_length=100)
+    ws_path:str=Field(default="/nmws",max_length=100)
 
 class TLSIn(BaseModel):
     server_name:str=Field(min_length=1,max_length=253)
@@ -178,8 +182,11 @@ textarea{width:98%;min-height:100px}.muted{color:#667085}.qr{width:130px;height:
 <button onclick="add()">创建用户</button><p id="msg"></p>
 </section>
 <section><h3>Reality 可视化配置</h3>
-<p><input id="r_sni" placeholder="SNI / Server Name"><input id="r_dest" placeholder="目标地址 host:port"><input id="r_sid" placeholder="Short ID（十六进制）"><input id="r_ws" placeholder="VMess WS 路径"></p>
-<p><label>Public Key：<input id="r_pub" readonly style="width:360px"></label></p><button onclick="saveReality()">保存 Reality 设置</button><span id="r_msg" class="muted"></span>
+<p><input id="r_sni" placeholder="SNI / Server Name"><input id="r_dest" placeholder="目标地址 host:port"><input id="r_sid" placeholder="Short ID（十六进制）"></p>
+<p><label>Public Key：<input id="r_pub" readonly style="width:360px"></label></p>
+<p>可随机选择的 SNI 域名（每行一个，填写可用且支持 TLS 的目标域名）：</p><textarea id="r_sni_list" placeholder="www.microsoft.com&#10;www.apple.com&#10;www.cloudflare.com"></textarea>
+<p>VMess WebSocket Path（可留空；Reality TCP 不使用 Path）：<input id="r_ws" placeholder="留空或填写 /path"></p>
+<button onclick="randomReality()">随机生成密钥、Short ID 和 SNI</button><button onclick="saveReality()">保存当前设置</button><span id="r_msg" class="muted"></span>
 </section>
 <section><h3>TLS 证书配置（Trojan / Hysteria2 / TUIC / AnyTLS / NaiveProxy）</h3>
 <input id="t_sni" placeholder="证书域名"><input id="t_cert" placeholder="证书路径，例如 /etc/letsencrypt/live/example.com/fullchain.pem" style="width:420px">
@@ -204,6 +211,7 @@ async function createCodes(){try{let x=await api('/api/renewal-codes',{method:'P
 async function loadCodes(){try{let a=await api('/api/renewal-codes');codes.innerHTML='<table><tr><th>续费码</th><th>天数</th><th>流量GB</th><th>状态</th><th>操作</th></tr>'+a.map(x=>'<tr><td>'+x.code+'</td><td>'+x.days+'</td><td>'+x.traffic_gb+'</td><td>'+(x.revoked?'已撤销':x.used_at?'已使用':'未使用')+'</td><td>'+(x.revoked||x.used_at?'—':'<button onclick="revokeCode('+x.id+')">撤销</button>')+'</td></tr>').join('')+'</table>'}catch(e){codes.textContent=e.message}}
 async function revokeCode(id){if(confirm('确定撤销这个未使用的续费码？')){await api('/api/renewal-codes/'+id,{method:'DELETE'});loadCodes()}}
 async function saveReality(){try{let x=await api('/api/reality',{method:'PUT',body:JSON.stringify({server_name:r_sni.value,dest:r_dest.value,short_id:r_sid.value,ws_path:r_ws.value})});r_msg.textContent='已保存';r_pub.value=x.public_key}catch(e){r_msg.textContent=e.message}}
+async function randomReality(){try{let list=r_sni_list.value.split(/\\r?\\n/).map(x=>x.trim()).filter(Boolean);let x=await api('/api/reality/random',{method:'POST',body:JSON.stringify({sni_list:list,ws_path:r_ws.value})});r_sni.value=x.server_name;r_dest.value=x.dest;r_sid.value=x.short_id;r_pub.value=x.public_key;r_msg.textContent='已随机生成并应用；旧 Reality 配置需要重新导入'}catch(e){r_msg.textContent=e.message}}
 async function saveTLS(){try{await api('/api/tls',{method:'PUT',body:JSON.stringify({server_name:t_sni.value,cert_file:t_cert.value,key_file:t_key.value})});t_msg.textContent='已保存'}catch(e){t_msg.textContent=e.message}}
 async function init(){renderPorts();loadCodes();let r=await api('/api/reality');r_sni.value=r.server_name;r_dest.value=r.dest;r_sid.value=r.short_id;r_ws.value=r.ws_path;r_pub.value=r.public_key;let t=await api('/api/tls');t_sni.value=t.server_name;t_cert.value=t.cert_file;t_key.value=t.key_file;load()}init();
 </script></html>""".replace("__PROTOCOLS__",protocol_html).replace("__PROTOCOL_KEYS__",json.dumps(list(PROTOCOLS))))
@@ -220,10 +228,39 @@ def get_reality(req:Request):
 @app.put("/api/reality")
 def put_reality(data:RealityIn,req:Request):
     auth(req)
+    if not re.fullmatch(r"[0-9a-fA-F]{2,16}",data.short_id) or len(data.short_id)%2: raise HTTPException(400,"Short ID 必须是偶数位十六进制字符，长度 2-16 位")
+    if data.ws_path and (not data.ws_path.startswith("/") or not re.fullmatch(r"/[A-Za-z0-9._~!@app.put("/api/reality")
+def put_reality(data:RealityIn,req:Request):
+    auth(req)
     if not re.fullmatch(r"[0-9a-fA-F]{2,16}",data.short_id): raise HTTPException(400,"Short ID 必须为 2-16 位十六进制字符")
     if not re.fullmatch(r"[A-Za-z0-9._/-]+",data.ws_path) or not data.ws_path.startswith("/"): raise HTTPException(400,"WS 路径格式无效")
     save_settings({"reality_server_name":data.server_name,"reality_dest":data.dest,"reality_short_id":data.short_id.lower(),"reality_ws_path":data.ws_path})
+    rebuild(); _,pub,_=reality_keys(); return {"ok":True,"public_key":pub}'()*+,;=:@%/-]*",data.ws_path)): raise HTTPException(400,"Path 格式无效")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+",data.server_name) or ":" in data.server_name: raise HTTPException(400,"SNI 域名格式无效")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]{1,5}",data.dest): raise HTTPException(400,"目标地址格式应为 域名:端口")
+    save_settings({"reality_server_name":data.server_name.lower(),"reality_dest":data.dest.lower(),"reality_short_id":data.short_id.lower(),"reality_ws_path":data.ws_path})
     rebuild(); _,pub,_=reality_keys(); return {"ok":True,"public_key":pub}
+
+@app.post("/api/reality/random")
+def random_reality(data:RealityRandomIn,req:Request):
+    auth(req)
+    candidates=list(dict.fromkeys(x.strip().lower() for x in data.sni_list if x.strip()))
+    if not candidates or any(not re.fullmatch(r"[A-Za-z0-9.-]+",x) or "." not in x for x in candidates):
+        raise HTTPException(400,"SNI 列表必须是有效域名，每行一个")
+    if data.ws_path and (not data.ws_path.startswith("/") or not re.fullmatch(r"/[A-Za-z0-9._~!@app.put("/api/reality")
+def put_reality(data:RealityIn,req:Request):
+    auth(req)
+    if not re.fullmatch(r"[0-9a-fA-F]{2,16}",data.short_id): raise HTTPException(400,"Short ID 必须为 2-16 位十六进制字符")
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+",data.ws_path) or not data.ws_path.startswith("/"): raise HTTPException(400,"WS 路径格式无效")
+    save_settings({"reality_server_name":data.server_name,"reality_dest":data.dest,"reality_short_id":data.short_id.lower(),"reality_ws_path":data.ws_path})
+    rebuild(); _,pub,_=reality_keys(); return {"ok":True,"public_key":pub}'()*+,;=:@%/-]*",data.ws_path)):
+        raise HTTPException(400,"Path 格式无效")
+    sni=secrets.choice(candidates)
+    private,pub,sid=rotate_reality_keys()
+    save_settings({"reality_server_name":sni,"reality_dest":sni+":443","reality_short_id":sid,"reality_ws_path":data.ws_path})
+    try: rebuild()
+    except Exception as e: raise HTTPException(400,"新 Reality 配置应用失败："+str(e))
+    return {"ok":True,"server_name":sni,"dest":sni+":443","short_id":sid,"public_key":pub,"ws_path":data.ws_path}
 
 @app.get("/api/tls")
 def get_tls(req:Request):
