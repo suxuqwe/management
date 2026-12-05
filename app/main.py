@@ -247,7 +247,7 @@ def user_qr(uid:int,proto:str,req:Request):
     _,tls=get_settings(); links=make_links(user,HOST,_last_info or rebuild() or {},tls)
     names={"vless":0,"vmess":1,"shadowsocks":2,"trojan":3,"hysteria2":4,"tuic":5,"anytls":6,"naive":7,"shadowtls":8}
     # Filter links by their protocol URI scheme, not by positional assumptions.
-    prefixes={"vless":"vless://","vmess":"vmess://","shadowsocks":"ss://","trojan":"trojan://","hysteria2":"hy2://","tuic":"tuic://","anytls":"anytls://","naive":"https://","shadowtls":"ss://"}
+    prefixes={"vless":"vless://","vmess":"vmess://","shadowsocks":"ss://","trojan":"trojan://","hysteria2":"hy2://","tuic":"tuic://","anytls":"anytls://","naive":"https://","shadowtls":"shadowtls://"}
     link=next((x for x in links if x.startswith(prefixes[proto])),None)
     if not link: raise HTTPException(400,"未能生成该协议链接")
     import qrcode
