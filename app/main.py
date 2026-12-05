@@ -228,18 +228,18 @@ def get_reality(req:Request):
 @app.put("/api/reality")
 def put_reality(data:RealityIn,req:Request):
     auth(req)
-    if not re.fullmatch(r"[0-9a-fA-F]{2,16}",data.short_id) or len(data.short_id)%2: raise HTTPException(400,"Short ID 必须是偶数位十六进制字符，长度 2-16 位")
-    if data.ws_path and (not data.ws_path.startswith("/") or not re.fullmatch(r"/[A-Za-z0-9._~!@app.put("/api/reality")
-def put_reality(data:RealityIn,req:Request):
-    auth(req)
-    if not re.fullmatch(r"[0-9a-fA-F]{2,16}",data.short_id): raise HTTPException(400,"Short ID 必须为 2-16 位十六进制字符")
-    if not re.fullmatch(r"[A-Za-z0-9._/-]+",data.ws_path) or not data.ws_path.startswith("/"): raise HTTPException(400,"WS 路径格式无效")
-    save_settings({"reality_server_name":data.server_name,"reality_dest":data.dest,"reality_short_id":data.short_id.lower(),"reality_ws_path":data.ws_path})
-    rebuild(); _,pub,_=reality_keys(); return {"ok":True,"public_key":pub}'()*+,;=:@%/-]*",data.ws_path)): raise HTTPException(400,"Path 格式无效")
-    if not re.fullmatch(r"[A-Za-z0-9.-]+",data.server_name) or ":" in data.server_name: raise HTTPException(400,"SNI 域名格式无效")
-    if not re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]{1,5}",data.dest): raise HTTPException(400,"目标地址格式应为 域名:端口")
+    if not re.fullmatch(r"[0-9a-fA-F]{2,16}",data.short_id) or len(data.short_id)%2:
+        raise HTTPException(400,"Short ID 必须是偶数位十六进制字符，长度 2-16 位")
+    if data.ws_path and (not data.ws_path.startswith("/") or not re.fullmatch(r"^/[A-Za-z0-9._~!$&()*+,;=:@%/-]*$",data.ws_path)):
+        raise HTTPException(400,"Path 格式无效")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+",data.server_name):
+        raise HTTPException(400,"SNI 域名格式无效")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]{1,5}",data.dest):
+        raise HTTPException(400,"目标地址格式应为 域名:端口")
     save_settings({"reality_server_name":data.server_name.lower(),"reality_dest":data.dest.lower(),"reality_short_id":data.short_id.lower(),"reality_ws_path":data.ws_path})
-    rebuild(); _,pub,_=reality_keys(); return {"ok":True,"public_key":pub}
+    rebuild()
+    _,pub,_=reality_keys()
+    return {"ok":True,"public_key":pub}
 
 @app.post("/api/reality/random")
 def random_reality(data:RealityRandomIn,req:Request):
@@ -247,19 +247,15 @@ def random_reality(data:RealityRandomIn,req:Request):
     candidates=list(dict.fromkeys(x.strip().lower() for x in data.sni_list if x.strip()))
     if not candidates or any(not re.fullmatch(r"[A-Za-z0-9.-]+",x) or "." not in x for x in candidates):
         raise HTTPException(400,"SNI 列表必须是有效域名，每行一个")
-    if data.ws_path and (not data.ws_path.startswith("/") or not re.fullmatch(r"/[A-Za-z0-9._~!@app.put("/api/reality")
-def put_reality(data:RealityIn,req:Request):
-    auth(req)
-    if not re.fullmatch(r"[0-9a-fA-F]{2,16}",data.short_id): raise HTTPException(400,"Short ID 必须为 2-16 位十六进制字符")
-    if not re.fullmatch(r"[A-Za-z0-9._/-]+",data.ws_path) or not data.ws_path.startswith("/"): raise HTTPException(400,"WS 路径格式无效")
-    save_settings({"reality_server_name":data.server_name,"reality_dest":data.dest,"reality_short_id":data.short_id.lower(),"reality_ws_path":data.ws_path})
-    rebuild(); _,pub,_=reality_keys(); return {"ok":True,"public_key":pub}'()*+,;=:@%/-]*",data.ws_path)):
+    if data.ws_path and (not data.ws_path.startswith("/") or not re.fullmatch(r"^/[A-Za-z0-9._~!$&()*+,;=:@%/-]*$",data.ws_path)):
         raise HTTPException(400,"Path 格式无效")
     sni=secrets.choice(candidates)
-    private,pub,sid=rotate_reality_keys()
+    _,pub,sid=rotate_reality_keys()
     save_settings({"reality_server_name":sni,"reality_dest":sni+":443","reality_short_id":sid,"reality_ws_path":data.ws_path})
-    try: rebuild()
-    except Exception as e: raise HTTPException(400,"新 Reality 配置应用失败："+str(e))
+    try:
+        rebuild()
+    except Exception as e:
+        raise HTTPException(400,"新 Reality 配置应用失败："+str(e))
     return {"ok":True,"server_name":sni,"dest":sni+":443","short_id":sid,"public_key":pub,"ws_path":data.ws_path}
 
 @app.get("/api/tls")
