@@ -74,7 +74,7 @@ def get_settings():
     c=conn(); d={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings").fetchall()}; c.close()
     reality={"server_name":d.get("reality_server_name") or os.getenv("REALITY_SERVER_NAME","www.microsoft.com"),
       "dest":d.get("reality_dest") or os.getenv("REALITY_DEST","www.microsoft.com:443"),
-      "short_id":d.get("reality_short_id") or reality_keys()[2],"ws_path":d.get("reality_ws_path") or "/nmws"}
+      "short_id":d.get("reality_short_id") or reality_keys()[2],"ws_path":d.get("reality_ws_path","/nmws")}
     tls={"server_name":d.get("tls_server_name") or reality["server_name"],"cert_file":d.get("tls_cert_file",""),"key_file":d.get("tls_key_file","")}
     return reality,tls
 
