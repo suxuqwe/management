@@ -43,6 +43,6 @@ if ! grep -q '^NODE_HOST=' .env; then echo "NODE_HOST=$PUBLIC_IP" >> .env; fi
 docker compose up -d --build
 echo
 echo "安装完成： http://$PUBLIC_IP:3000"
-echo "节点端口：443/TCP（VLESS Reality）、8080/TCP（VMess WS）、8388/TCP+UDP（Shadowsocks）"
-echo "请在 VPS 防火墙和云平台安全组放行以上端口。"
+echo "节点端口：由后台创建用户时按所选协议自动分配，请在防火墙/安全组放行对应 TCP/UDP 端口。"
+echo "已启用 Xray 与 sing-box 双核心；TLS 协议请先在后台填写证书路径。"
 echo "查看日志：cd $DIR && docker compose logs -f"
