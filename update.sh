@@ -47,6 +47,8 @@ docker compose up -d --build
 echo
 echo "===== 更新命令 ====="
 install -m 755 "$DIR/update.sh" "$COMMAND"
+install -m 755 "$DIR/uninstall.sh" /usr/local/bin/nodemanager-uninstall
+echo "卸载命令：nodemanager-uninstall"
 
 echo
 echo "===== 容器状态 ====="
