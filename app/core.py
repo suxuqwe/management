@@ -27,12 +27,17 @@ def reality_keys():
     p=DATA/"reality.json"
     if p.exists():
         d=json.loads(p.read_text()); return d["private_key"],d["public_key"],d["short_id"]
+    return rotate_reality_keys()
+
+def rotate_reality_keys():
     key=X25519PrivateKey.generate()
     prv=key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption())
     pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
-    enc=lambda b:base64.urlsafe_b64encode(b).decode().rstrip("=")
+    enc=lambda value:base64.urlsafe_b64encode(value).decode().rstrip("=")
     d={"private_key":enc(prv),"public_key":enc(pub),"short_id":secrets.token_hex(8)}
-    p.parent.mkdir(parents=True,exist_ok=True); p.write_text(json.dumps(d)); p.chmod(0o600)
+    p=DATA/"reality.json"
+    p.parent.mkdir(parents=True,exist_ok=True)
+    tmp=p.with_suffix(".json.tmp"); tmp.write_text(json.dumps(d)); tmp.chmod(0o600); tmp.replace(p); p.chmod(0o600)
     return d["private_key"],d["public_key"],d["short_id"]
 
 def port_available(port):
@@ -95,7 +100,7 @@ def build_xray_config(users,reality=None,tls=None):
     dest=reality.get("dest") or DEST
     sid=reality.get("short_id") or short_id
     if not reality.get("short_id"): sid=short_id
-    ws_path=reality.get("ws_path") or WS_PATH
+    ws_path=reality.get("ws_path",WS_PATH)
     tls=tls or {}
     inbounds=[]
     for u in users:
