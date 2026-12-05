@@ -1,0 +1,6 @@
+FROM ghcr.io/xtls/xray-core:latest AS xray
+
+# The official Xray image is distroless and intentionally has no shell.
+# Use BusyBox for the config watcher script, while keeping the official Xray binary.
+FROM busybox:1.36
+COPY --from=xray /usr/local/bin/xray /usr/local/bin/xray
