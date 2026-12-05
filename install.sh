@@ -41,7 +41,9 @@ fi
 PUBLIC_IP="$(curl -4fsS https://api.ipify.org 2>/dev/null || echo YOUR_SERVER_IP)"
 if ! grep -q '^NODE_HOST=' .env; then echo "NODE_HOST=$PUBLIC_IP" >> .env; fi
 install -m 755 "$DIR/update.sh" /usr/local/bin/nodemanager-update
+install -m 755 "$DIR/uninstall.sh" /usr/local/bin/nodemanager-uninstall
 echo "更新命令：nodemanager-update"
+echo "卸载命令：nodemanager-uninstall"
 docker compose up -d --build
 echo
 echo "安装完成： http://$PUBLIC_IP:3000"
