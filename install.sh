@@ -30,6 +30,7 @@ if [ ! -f .env ]; then
 ADMIN_USER=admin
 ADMIN_PASSWORD=$ADMIN_PASS
 PUBLIC_BASE_URL=http://$PUBLIC_IP:3000
+NODE_HOST=$PUBLIC_IP
 EOF
   chmod 600 .env
   echo
@@ -39,5 +40,7 @@ EOF
 fi
 docker compose up -d --build
 echo
-echo "安装完成： http://服务器IP:3000"
+echo "安装完成： http://$PUBLIC_IP:3000"
+echo "节点端口：443/TCP（VLESS Reality）、8080/TCP（VMess WS）、8388/TCP+UDP（Shadowsocks）"
+echo "请在 VPS 防火墙和云平台安全组放行以上端口。"
 echo "查看日志：cd $DIR && docker compose logs -f"
