@@ -18,7 +18,7 @@ METHOD=os.getenv("SHADOWSOCKS_METHOD","aes-128-gcm")
 def reality_keys():
     p=DATA/"reality.json"
     if p.exists():
-        d=json.loads(p.read_text()); return d["private_key"],d["public_key"],d["short_id"]
+        d=json.loads(p.read_text()); return d["private_key"],d["public_key"],d["short_id"],d["short_id"]
     key=X25519PrivateKey.generate()
     prv=key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption())
     pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
