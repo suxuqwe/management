@@ -3,6 +3,7 @@ services:
     build: .
     container_name: nodemanager
     restart: unless-stopped
+    network_mode: host
     environment:
       TZ: Asia/Shanghai
       ADMIN_USER: ${ADMIN_USER:-admin}
@@ -13,8 +14,8 @@ services:
       REALITY_SERVER_NAME: ${REALITY_SERVER_NAME:-www.microsoft.com}
       REALITY_DEST: ${REALITY_DEST:-www.microsoft.com:443}
       XRAY_SHARED: /shared/xray
-    ports:
-      - "3000:3000"
+      RANDOM_PORT_MIN: ${RANDOM_PORT_MIN:-10000}
+      RANDOM_PORT_MAX: ${RANDOM_PORT_MAX:-65535}
     volumes:
       - nodemanager_data:/data
       - xray_config:/shared/xray
@@ -26,15 +27,11 @@ services:
     image: ghcr.io/xtls/xray-core:latest
     container_name: nodemanager-xray
     restart: unless-stopped
+    network_mode: host
     entrypoint: ["/bin/sh","/opt/xray-entrypoint.sh"]
     volumes:
       - xray_config:/etc/xray
       - ./scripts/xray-entrypoint.sh:/opt/xray-entrypoint.sh:ro
-    ports:
-      - "443:443/tcp"
-      - "8080:8080/tcp"
-      - "8388:8388/tcp"
-      - "8388:8388/udp"
     depends_on:
       - nodemanager
     security_opt:
