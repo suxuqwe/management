@@ -41,7 +41,17 @@ def rebuild():
 
 def expiry_worker():
     while True:
-        try: rebuild()
+        try:
+            c=conn()
+            expired=[]
+            for r in c.execute("SELECT id,expires_at FROM users").fetchall():
+                if datetime.fromisoformat(r["expires_at"]) <= datetime.now(timezone.utc):
+                    expired.append(r["id"])
+            if expired:
+                c.executemany("DELETE FROM users WHERE id=?",[(i,) for i in expired])
+                c.commit()
+            c.close()
+            rebuild()
         except Exception as e: print("Xray config refresh failed:",e,flush=True)
         time.sleep(30)
 
