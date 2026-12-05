@@ -146,5 +146,5 @@ def make_links(u,host,info,tls=None):
     if "tuic" in selected: links.append(f'tuic://{u["uuid"]}:{u["tuic_password"]}@{host}:{ports["tuic"]}?congestion_control=bbr&udp_relay_mode=native& sni={(tls or {}).get("server_name") or info["sni"]}#{name}-TUIC'.replace(" ",""))
     if "anytls" in selected: links.append(f'anytls://{u["anytls_password"]}@{host}:{ports["anytls"]}?sni={(tls or {}).get("server_name") or info["sni"]}#{name}-AnyTLS')
     if "naive" in selected: links.append(f'https://{u["naive_username"]}:{u["naive_password"]}@{host}:{ports["naive"]}#{name}-Naive')
-    if "shadowtls" in selected: links.append(f'ss://{u["shadowtls_password"]}@{host}:{ports["shadowtls"]}?shadow-tls=sni={(tls or {}).get("server_name") or info["sni"]}#{name}-ShadowTLS')
+    if "shadowtls" in selected: links.append(f'shadowtls://{u["shadowtls_password"]}@{host}:{ports["shadowtls"]}?version=3&host={(tls or {}).get("server_name") or info["sni"]}#{name}-ShadowTLS')
     return links
