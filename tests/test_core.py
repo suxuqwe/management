@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 TMP=tempfile.TemporaryDirectory()
 os.environ["DATABASE"]=TMP.name+"/db.sqlite"
 os.environ["XRAY_SHARED"]=TMP.name+"/shared"
-from app.core import build_config, make_links, reality_keys, allocate_ports
+from app.core import build_config, make_links, reality_keys, allocate_ports, generate_ss_password, SS_METHODS
 
 class CoreTests(unittest.TestCase):
  def setUp(self):
@@ -21,6 +21,19 @@ class CoreTests(unittest.TestCase):
   self.assertIn(":23451?",links[0])
   self.assertTrue(links[1].startswith("vmess://"))
   self.assertTrue(links[2].startswith("ss://"))
+ def test_all_six_shadowsocks_ciphers_generate_valid_passwords(self):
+  for method in SS_METHODS:
+   password=generate_ss_password(method)
+   self.assertTrue(password)
+   self.user["ss_method"]=method
+   self.user["ss_password"]=password
+   info=build_config([self.user])
+   with open(TMP.name+"/shared/config.json") as f: cfg=json.load(f)
+   ss=next(x for x in cfg["inbounds"] if x["protocol"]=="shadowsocks")
+   self.assertEqual(ss["settings"]["method"],method)
+   self.assertEqual(ss["settings"]["password"],password)
+   link=make_links(self.user,"127.0.0.1",info)[2]
+   self.assertTrue(link.startswith("ss://"))
  def test_custom_ports_reject_duplicates_and_out_of_range(self):
   with self.assertRaises(ValueError): allocate_ports(custom={"vless":1234,"vmess":1234,"ss":1235})
   with self.assertRaises(ValueError): allocate_ports(custom={"vless":0,"vmess":1235,"ss":1236})
