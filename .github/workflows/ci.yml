@@ -21,5 +21,8 @@ jobs:
         run: |
           printf 'ADMIN_USER=admin\nADMIN_PASSWORD=ci-test-password\nPUBLIC_BASE_URL=http://127.0.0.1:3000\nNODE_HOST=127.0.0.1\n' > .env
           docker compose config -q
-      - name: Build manager image
-        run: docker compose build nodemanager
+      - name: Build manager and Xray images
+        run: docker compose build nodemanager xray
+      - name: Verify Xray runtime tools
+        run: |
+          docker run --rm --entrypoint /bin/sh nodemanager-xray:local -c 'command -v sha256sum && command -v awk && test -x /usr/local/bin/xray && /usr/local/bin/xray version'
